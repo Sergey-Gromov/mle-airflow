@@ -1,7 +1,7 @@
 import pandas as pd
 import pendulum
 
-from airflow.decorators import task, dag
+from airflow.decorators import dag, task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 
@@ -16,10 +16,12 @@ def prepare_churn_dataset():
     def extract() -> pd.DataFrame:
         sql_query = """
             select
-                c.customer_id, c.begin_date, c.end_date, c.type, c.paperless_billing, c.payment_method, c.monthly_charges, c.total_charges,
-                i.internet_service, i.online_security, i.online_backup, i.device_protection, i.tech_support, i.streaming_tv, i.streaming_movies,
-                p.gender, p.senior_citizen, p.partner, p.dependents,
-                ph.multiple_lines
+                c.customer_id, c.begin_date, c.end_date, c.type,
+                c.paperless_billing, c.payment_method, c.monthly_charges,
+                c.total_charges, i.internet_service, i.online_security,
+                i.online_backup, i.device_protection, i.tech_support,
+                i.streaming_tv, i.streaming_movies, p.gender,
+                p.senior_citizen, p.partner, p.dependents, ph.multiple_lines
             from contracts as c
             left join internet as i on i.customer_id = c.customer_id
             left join personal as p on p.customer_id = c.customer_id
@@ -41,16 +43,47 @@ def prepare_churn_dataset():
     @task()
     def load(data: pd.DataFrame) -> None:
         hook = PostgresHook("destination_db")
+        hook.run("""
+            CREATE TABLE IF NOT EXISTS users_churn (
+                id SERIAL PRIMARY KEY,
+                customer_id VARCHAR NOT NULL UNIQUE,
+                begin_date TIMESTAMP,
+                end_date TIMESTAMP,
+                type VARCHAR,
+                paperless_billing VARCHAR,
+                payment_method VARCHAR,
+                monthly_charges DOUBLE PRECISION,
+                total_charges DOUBLE PRECISION,
+                internet_service VARCHAR,
+                online_security VARCHAR,
+                online_backup VARCHAR,
+                device_protection VARCHAR,
+                tech_support VARCHAR,
+                streaming_tv VARCHAR,
+                streaming_movies VARCHAR,
+                gender VARCHAR,
+                senior_citizen INTEGER,
+                partner VARCHAR,
+                dependents VARCHAR,
+                multiple_lines VARCHAR,
+                target INTEGER
+            )
+        """)
 
-        values = data.astype(object).where(data.notna(), None)
+        values = data.copy()
+        values["total_charges"] = pd.to_numeric(
+            values["total_charges"].replace(r"^\s*$", float("nan"), regex=True)
+        )
+        values = values.astype(object).where(values.notna(), None)
         rows = list(values.itertuples(index=False, name=None))
 
         hook.insert_rows(
             table="users_churn",
             rows=rows,
-            target_fields=data.columns.tolist(),
+            target_fields=values.columns.tolist(),
             replace=True,
             replace_index=["customer_id"],
+            commit_every=0,
         )
 
     data = extract()
